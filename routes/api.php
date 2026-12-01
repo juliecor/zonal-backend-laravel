@@ -49,6 +49,16 @@ Route::get('/app-status', [AppStatusController::class, 'show']);
 Route::get('/public/zonal-stats', [\App\Http\Controllers\Api\PublicZonalStatsController::class, 'show'])
 	->middleware('throttle:300,1');
 
+// Partner API (server-to-server, X-API-Key) — company sites (filipinohomes,
+// rent.ph, leuteriorealty) read zonal values WITHOUT user login or token
+// charging. Keys live in PARTNER_API_KEYS (comma-separated; one per site so a
+// leaked key can be rotated alone). Call ONLY from the partner site's backend —
+// a key in browser JS is public. Throttled per-IP as a bulk-scrape brake.
+Route::middleware(['partner.key', 'throttle:240,1'])->prefix('partner')->group(function () {
+	Route::get('/zonal-values', [\App\Http\Controllers\Api\PartnerZonalController::class, 'values']);
+	Route::get('/zonal-summary', [\App\Http\Controllers\Api\PartnerZonalController::class, 'summary']);
+});
+
 // Auth endpoints
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login', [AuthController::class, 'login']);

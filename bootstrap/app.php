@@ -15,6 +15,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Global & route middleware configuration
         $middleware->alias([
             'admin' => \App\Http\Middleware\EnsureAdmin::class,
+            'partner.key' => \App\Http\Middleware\VerifyPartnerKey::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

@@ -35,4 +35,10 @@ return [
         ],
     ],
 
+    // Comma-separated static keys for the /api/partner/* endpoints (one per
+    // company site, e.g. filipinohomes). Server-to-server use only.
+    'partner_api' => [
+        'keys' => env('PARTNER_API_KEYS', ''),
+    ],
+
 ];
