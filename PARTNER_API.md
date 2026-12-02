@@ -102,24 +102,156 @@ GET /api/facets/classifications?province=CEBU
 Names are the exact DB strings — pass them back verbatim to the endpoints
 above (they match exactly, e.g. `CEBU CITY` not `Cebu`).
 
-## PHP integration example (filipinohomes backend)
+---
 
-```php
-$ch = curl_init('https://apizonal.leuteriorealty.com/api/partner/zonal-summary?'
-    . http_build_query(['province' => 'CEBU', 'city' => 'CEBU CITY', 'barangay' => 'LAHUG']));
-curl_setopt_array($ch, [
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_HTTPHEADER => ['X-API-Key: ' . getenv('ZONAL_PARTNER_KEY'), 'Accept: application/json'],
-    CURLOPT_TIMEOUT => 10,
-]);
-$summary = json_decode(curl_exec($ch), true);
+# Integration guide — step by step
+
+Everything below is for the developer wiring this into a partner site
+(e.g. filipinohomes.com). You need only two things from the zonalvalue team:
+
+1. **This document**
+2. **Your API key** (looks like `zvp_live_fh_…`) — sent to you separately
+
+No account, no OAuth, no IP whitelist — the key in a header is the whole setup.
+
+## Step 1 — store the key on your SERVER
+
+Put the key in your site's server environment, e.g. in your `.env`:
+
+```
+ZONAL_PARTNER_KEY=zvp_live_fh_...(the key you received)...
 ```
 
-## Errors
+🚫 **Never** put the key in browser JavaScript, a mobile app, or anything the
+public can "view source" on. Anyone holding the key can read the whole
+database. All calls must happen from your backend (see Step 4 if your page
+needs the data client-side).
 
-| Status | Meaning                                  |
-|--------|------------------------------------------|
-| 401    | Missing `X-API-Key` header               |
-| 403    | Key not in `PARTNER_API_KEYS`            |
-| 400    | Missing required param (e.g. `province`) |
-| 429    | Over 240 requests/min — back off         |
+## Step 2 — make your first call
+
+Quick test from a terminal (replace the key):
+
+```bash
+curl -H "X-API-Key: zvp_live_fh_..." \
+  "https://apizonal.leuteriorealty.com/api/partner/zonal-summary?province=CEBU&city=CEBU%20CITY&barangay=LAHUG"
+```
+
+You should get JSON with min / median / max ₱-per-sqm for that barangay.
+
+**PHP (plain cURL):**
+
+```php
+function zonalSummary(string $province, string $city, string $barangay = ''): ?array
+{
+    $qs = http_build_query(array_filter([
+        'province' => $province, 'city' => $city, 'barangay' => $barangay,
+    ]));
+    $ch = curl_init("https://apizonal.leuteriorealty.com/api/partner/zonal-summary?$qs");
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HTTPHEADER => ['X-API-Key: ' . getenv('ZONAL_PARTNER_KEY'), 'Accept: application/json'],
+        CURLOPT_TIMEOUT => 10,
+    ]);
+    $res = curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    return $code === 200 ? json_decode($res, true) : null;
+}
+
+$s = zonalSummary('CEBU', 'CEBU CITY', 'LAHUG');
+// $s['barangays'][0] => ['barangay'=>'LAHUG','min'=>24000,'max'=>200000,'median'=>56000,...]
+```
+
+**Laravel:**
+
+```php
+$s = Http::withHeaders(['X-API-Key' => config('services.zonal.key')])
+    ->timeout(10)
+    ->get('https://apizonal.leuteriorealty.com/api/partner/zonal-summary', [
+        'province' => 'CEBU', 'city' => 'CEBU CITY', 'barangay' => 'LAHUG',
+    ])->json();
+```
+
+**Node / Next.js (server-side only — API route, server component, etc.):**
+
+```js
+const res = await fetch(
+  "https://apizonal.leuteriorealty.com/api/partner/zonal-summary?" +
+    new URLSearchParams({ province: "CEBU", city: "CEBU CITY", barangay: "LAHUG" }),
+  { headers: { "X-API-Key": process.env.ZONAL_PARTNER_KEY } }
+);
+const summary = await res.json();
+```
+
+## Step 3 — match YOUR place names to OURS (important!)
+
+The API matches names **exactly** as they appear in the BIR database:
+`CEBU CITY` works, `Cebu` or `Cebu City,` does not. Your listings probably
+store locations differently, so build a one-time mapping using the free
+public endpoints (no key needed):
+
+```
+GET https://apizonal.leuteriorealty.com/api/facets/city-province-index
+    → every { province, city } pair in the database (the master list)
+
+GET https://apizonal.leuteriorealty.com/api/facets/barangays?province=CEBU&city=CEBU%20CITY
+    → exact barangay names of one city
+```
+
+Practical recipe: uppercase your own city/barangay name, strip punctuation,
+then find the DB name that equals it or starts with it ("LAHUG" → "LAHUG",
+"PASIG" → "PASIG CITY"). Cache the mapping — these lists rarely change.
+
+If a lookup returns `"count": 0`, it's almost always a name mismatch, not
+missing data — check the facets list for the exact spelling.
+
+## Step 4 — if the browser needs the data: proxy it
+
+Don't call us from the browser (that exposes the key). Add a tiny route on
+YOUR server that forwards the request:
+
+```php
+// e.g. https://filipinohomes.com/api/zonal?city=CEBU%20CITY&barangay=LAHUG
+// (plain PHP sketch — adapt to your framework/router)
+$summary = zonalSummary('CEBU', $_GET['city'] ?? '', $_GET['barangay'] ?? '');
+header('Content-Type: application/json');
+header('Cache-Control: public, max-age=3600');
+echo json_encode($summary);
+```
+
+Your frontend calls your own `/api/zonal` route; the key never leaves your
+server.
+
+## Step 5 — cache on your side
+
+BIR zonal values change rarely (our side already caches summaries for 12h).
+Please cache responses for **at least 1 hour** (a day is fine) keyed by
+province+city+barangay. This keeps you far away from the 240 req/min
+throttle even on busy pages — with caching, a whole city's listings cost
+one API call per day.
+
+## Step 6 — show it
+
+Suggested display for a listing page, using the `summary` response:
+
+> **BIR Zonal Value — Lahug, Cebu City**
+> ₱24,000 – ₱200,000 per sqm (median ₱56,000)
+> _Source: zonalvalue.ph · BIR zonal values are for tax purposes and may
+> differ from market prices._
+
+(`min`/`max`/`median` come straight from `barangays[0]`; the disclaimer
+wording keeps expectations right — zonal ≠ market value.)
+
+## Troubleshooting
+
+| Symptom                          | Cause → fix                                                          |
+|----------------------------------|----------------------------------------------------------------------|
+| `401 Missing X-API-Key header`   | Header not sent — check the header name is exactly `X-API-Key`        |
+| `403 Invalid API key`            | Key typo/truncated, or not yet added on the zonal server              |
+| `400 province is required`       | `province` param missing (`zonal-summary` also requires `city`)       |
+| `429 Too Many Requests`          | Over 240/min from one IP — add caching (Step 5), retry after a minute |
+| `200` but `"count": 0`           | Place name doesn't match the DB spelling — see Step 3                 |
+| Timeout on first city call       | Big city being computed+cached (up to ~10s once per 12h) — retry once |
+
+Questions / new keys / key rotation: contact the zonalvalue.ph team
+(Julie / juliecor).
